@@ -2,172 +2,232 @@
 #include "internet.h"
 #include <WiFi.h>
 #include <ArduinoJson.h>
-#include <PubSubClient.h> //conecta no MQTT
+#include <PubSubClient.h>
 
-const char *mqtt_server = "broker.hivemq.com";        // link de conexão do servidor
-const int mqtt_port = 1883;                           // porta padrão de conexão
-const char *mqtt_client_id = "senai134_esp_ju"; // id único, não pode ser igual!!!
-const char *mqtt_topic_sub = "2025_grupo7/projeto_Grupo7/pub";   // canal de vizualição
-const char *mqtt_topic_pub = "2025_grupo7/projeto_Grupo7/sub";   // canal de publicação
+// =======================================================================
+//  PINOS DO LED RGB
+// =======================================================================
+const int pinLedVer = 22;
+const int pinLedAzul = 14;
+const int pinLedVerde = 21;
 
-#define pinLed 2
+// BOTÃO
+const int pinBotao = 4;
+bool estadoBotaoAnterior = HIGH;
 
-unsigned long tempoInicial = 0;
-unsigned long tempoAtual = 0;
+// CONTROLE DA ROLETA
+bool rodando = false;
+unsigned long ultimaTroca = 0;
 
-bool modoPiscar = false;
+unsigned long intervaloTroca = 150;
+const unsigned long intervaloMinimo = 40;
 
-WiFiClient espClient;           // leva as infos
-PubSubClient client(espClient); // todo e qualquer dispositivo que se conecta nesse servidor
+// COR ATUAL PARA ENVIAR VIA MQTT
+String corAtual = "";
 
-// PROTOTIPO DAS FUNÇÕES
+// =======================================================================
+//  FUNÇÕES DE CORES
+// =======================================================================
+void vermelho() {
+  analogWrite(pinLedVer, 255);
+  analogWrite(pinLedAzul, 0);
+  analogWrite(pinLedVerde, 0);
+  corAtual = "vermelho";
+}
+
+void azul() {
+  analogWrite(pinLedVer, 0);
+  analogWrite(pinLedAzul, 255);
+  analogWrite(pinLedVerde, 0);
+  corAtual = "azul";
+}
+
+void verde() {
+  analogWrite(pinLedVer, 0);
+  analogWrite(pinLedAzul, 0);
+  analogWrite(pinLedVerde, 255);
+  corAtual = "verde";
+}
+
+// =======================================================================
+//  COR ALEATÓRIA
+// =======================================================================
+void sorteiaCor() {
+  int cor = random(0, 3); 
+  switch (cor) {
+    case 0:
+      vermelho();
+      Serial.println("Cor: VERMELHO");
+      break;
+    case 1:
+      verde();
+      Serial.println("Cor: VERDE");
+      break;
+    case 2:
+      azul();
+      Serial.println("Cor: AZUL");
+      break;
+  }
+}
+
+// =======================================================================
+//  VARIÁVEIS MQTT
+// =======================================================================
+const char *mqtt_server = "broker.hivemq.com";
+const int mqtt_port = 1883;
+const char *mqtt_client_id = "grupo_esp_receptor_2025"; 
+
+const char *mqtt_topic_sub = "2025_grupo7/projeto_Grupo7/pub";
+const char *mqtt_topic_pub = "2025_grupo7/projeto_Grupo7/sub";
+
+WiFiClient espClient;
+PubSubClient client(espClient);
+
+// PROTÓTIPOS
 void conectaMqtt();
-void retornoMqtt(char *, byte *, unsigned int); // não precisa do nome, somente o tipo que elas teram.
+void retornoMqtt(char *, byte *, unsigned int);
 
-void setup()
-{
+// =======================================================================
+//  ENVIA MENSAGEM MQTT
+// =======================================================================
+void enviaCorMQTT() {
+  JsonDocument doc;
 
+  doc["disp"] = "ESP_1";
+  doc["msg"] = corAtual;
+  doc["time"] = millis();
+
+  String saida;
+  serializeJson(doc, saida);
+
+  client.publish(mqtt_topic_pub, saida.c_str());
+
+  Serial.print("cor esp1: ");
+  Serial.println(saida);
+}
+
+// =======================================================================
+//  SETUP
+// =======================================================================
+void setup() {
   Serial.begin(115200);
-  Serial.setTimeout(10000);
+
+  pinMode(pinLedVer, OUTPUT);
+  pinMode(pinLedAzul, OUTPUT);
+  pinMode(pinLedVerde, OUTPUT);
+
+  pinMode(pinBotao, INPUT_PULLUP);
+
+  randomSeed(analogRead(0));
 
   conectaWiFi();
 
-  pinMode(pinLed, OUTPUT);
-
   client.setServer(mqtt_server, mqtt_port);
-  client.setCallback(retornoMqtt); // Callback --> qual função fará o retorno? (colocamos dentro dos parênteses)
+  client.setCallback(retornoMqtt);
 }
 
-// parte da conexão Mqtt
-void loop()
-{
+// =======================================================================
+//  LOOP PRINCIPAL
+// =======================================================================
+void loop() {
 
   checkWiFi();
+  client.loop();
 
-  client.loop(); // atualiza o status da conexão/cliente
-
-  if (!client.connected())
-  {
-    conectaMqtt(); // executa a função de executar
+  if (!client.connected()) {
+    conectaMqtt();
   }
-  // ----------------------------- LEITURA DA SERIAL ---------------------------------------
-  if (Serial.available() > 0)
-  {
-    String textoDigitado = Serial.readStringUntil('\n');
-    textoDigitado.trim();
 
-    // ----------------------------- NÃO ENVIA TEXTO VAZIO ---------------------------------------
-    if (textoDigitado.length() == 0)
-    {
-      Serial.println("Mensagem Vazia");
-      return; // para a execução do loop e reinicia o loop
+  bool estadoAtual = digitalRead(pinBotao);
+
+  // --------------------------------------------
+  // BOTÃO PRESSIONADO
+  // --------------------------------------------
+  if (estadoBotaoAnterior == HIGH && estadoAtual == LOW) {
+    
+    rodando = !rodando;
+    Serial.println("clique btn");
+
+    if (rodando) {
+      intervaloTroca = 150;
+    } 
+    else {
+      enviaCorMQTT();    
     }
-
-    // ----------------------------- ESTRUTURA DO JSON ---------------------------------------
-    // dados que serão enviados
-    JsonDocument doc;
-    doc["disp"] = "Esp32_led_2";
-    doc["msg"] = textoDigitado;
-    doc["time"] = millis();
-
-    String stringJson;
-    serializeJson(doc, stringJson);
-
-    // ----------------------------- PUBLICA NO MQTT ---------------------------------------
-    // publicando
-    client.publish(mqtt_topic_sub, stringJson.c_str());
-    Serial.print("Enviado: ");
-    Serial.println(stringJson);
   }
 
-  if(modoPiscar){
-    tempoAtual = millis();
-    if(tempoAtual - tempoInicial >= 500){
-      digitalWrite(pinLed, !digitalRead(pinLed));
-      tempoInicial = tempoAtual;
+  estadoBotaoAnterior = estadoAtual;
+
+  // --------------------------------------------
+  // ALEATÓRIO RODANDO
+  // --------------------------------------------
+  if (rodando) {
+    unsigned long agora = millis();
+    if (agora - ultimaTroca >= intervaloTroca) {
+      ultimaTroca = agora;
+
+      sorteiaCor();
+
+      if (intervaloTroca > intervaloMinimo) {
+        intervaloTroca -= 5;
+      }
     }
   }
 }
 
-// parte da conexão Mqtt
-// faz a conexão com id e já se inscreve
-void conectaMqtt()
-{
-  while (!client.connected()) // enquanto for diferente de conectado
-  {
+// =======================================================================
+//  MQTT - CONEXÃO
+// =======================================================================
+void conectaMqtt() {
+  while (!client.connected()) {
     Serial.println("Conectando ao Mqtt....");
-    if (client.connect(mqtt_client_id))
-    {
+
+    if (client.connect(mqtt_client_id)) {
       Serial.println("Conectado!!");
       client.subscribe(mqtt_topic_sub);
-    }
-    else
-    {
+    } else {
       Serial.print("Falha : ");
-      Serial.print(client.state());
-      Serial.print("Tentando novamente em 5s");
+      Serial.println(client.state());
+      Serial.println("Tentando novamente em 5s");
       delay(5000);
     }
   }
 }
 
-// ----------------------------- PARTE DE RECEBER ---------------------------------------
-// ----------------------------- RETORNA O RECEBIDO---------------------------------------
-// payload, conteúdo contido na mensagem
-
-void retornoMqtt(char *topic, byte *payload, unsigned int length)
-{
+// =======================================================================
+//  CALLBACK MQTT
+// =======================================================================
+void retornoMqtt(char *topic, byte *payload, unsigned int length) {
 
   Serial.print("Mensagem recebida em: ");
   Serial.print(topic);
-  Serial.print(":");
+  Serial.print(": ");
 
   String mensagemRecebida = "";
 
-  for (int i = 0; i < length; i++)
-  {
-    mensagemRecebida += (char)payload[i]; // como payload está em byte, o for percorre caracter a caracter para remontar a mensagem em String
+  for (int i = 0; i < length; i++) {
+    mensagemRecebida += (char)payload[i];
   }
 
-  Serial.print("JSON recebido");
+  Serial.print("JSON recebido: ");
   Serial.println(mensagemRecebida);
 
-  // ----------------------------- INTERPRETA O JSON RECEBIDO ---------------------------------------
-
   JsonDocument doc;
-  DeserializationError erro = deserializeJson(doc, mensagemRecebida); // deserealizando o Json, caso de um erro, será notificado apenas o erro no if
+  DeserializationError erro = deserializeJson(doc, mensagemRecebida);
 
-  if (erro)
-  {
+  if (erro) {
     Serial.println("Erro ao decodificar JSON:");
     Serial.println(erro.c_str());
     return;
   }
 
-  // ----------------------------- ACESSA OS CAMPOS DO JSON ---------------------------------------
-
-  const char *disp = doc["disp"];
-  const char *msg = doc["msg"];
-  unsigned long time = doc["time"];
-
   Serial.println("Dados Recebidos");
-  Serial.printf("Dispositivo: %s\n", disp);
-  Serial.printf("Mensagem: %s\n", msg);
-  Serial.printf("Tempo: %i\n", time);
+  Serial.printf("Dispositivo: %s\n", doc["disp"]);
+  Serial.printf("Mensagem: %s\n", doc["msg"]);
+  Serial.printf("Tempo: %i\n", (int)doc["time"]);
   Serial.println("----------------------");
+}
 
-  if (String(msg) == "acenderA")
-  {
-    digitalWrite(pinLed, HIGH);
-  }
-
-  if (String(msg) == "apagarA")
-  {
-    digitalWrite(pinLed, LOW);
-  }
-
-  if(String(msg) == "piscar"){
-    modoPiscar = true;
-  }
-
+void coresGeradas(){
+  
 }
